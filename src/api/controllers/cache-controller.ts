@@ -166,6 +166,9 @@ async function calculateETag(
           status.result.index_block_hash ?? '',
           status.result.microblock_hash ?? '',
           status.result.status.toString(),
+          // Successive fee bumps (A → B → C) repoint a dropped tx's replacement without
+          // changing its status, so the replacement must be part of the ETag too.
+          status.result.replaced_by_tx_id ?? '',
         ];
         // Named function args (v3 `include=function_args`) depend on the called contract's ABI,
         // which a pending call can gain when its contract deploy is mined while the call is

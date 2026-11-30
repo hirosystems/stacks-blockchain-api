@@ -286,6 +286,8 @@ export interface DbTxGlobalStatus {
   status: DbTxStatus;
   index_block_hash?: string;
   microblock_hash?: string;
+  /** Set for mempool txs dropped by a replacement; can change without `status` changing. */
+  replaced_by_tx_id?: string | null;
 }
 
 /** A mempool tx that was pruned because a canonical block confirmed it. */
