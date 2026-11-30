@@ -38523,9 +38523,9 @@ export interface operations {
                         /** PrincipalMempoolNonces */
                         mempool: {
                             last_nonce: number | null;
-                            /** @description Intermediate nonces found in the mempool between the last confirmed nonce and the highest mempool nonce. */
+                            /** @description Intermediate nonces found in the mempool between the last confirmed nonce (or 0, if none is confirmed) and the highest mempool nonce. */
                             pending_nonces: number[];
-                            /** @description Expected intermediate nonces between the last confirmed nonce and the highest mempool nonce that are absent from the mempool — likely stalling transactions. */
+                            /** @description Expected intermediate nonces between the last confirmed nonce (or 0, if none is confirmed) and the highest mempool nonce that are absent from the mempool — likely stalling transactions. */
                             missing_nonces: number[];
                         };
                     };

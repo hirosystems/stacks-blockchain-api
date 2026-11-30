@@ -4,7 +4,7 @@ info:
   description: Welcome to the API reference overview for the [Stacks Blockchain
     API](https://docs.hiro.so/stacks-blockchain-api). [Download Postman
     collection](https://hirosystems.github.io/stacks-blockchain-api/collection.json).
-  version: 9.10.0
+  version: 9.10.1
 components:
   schemas: {}
 paths:
@@ -8210,14 +8210,16 @@ paths:
                           - type: "null"
                       pending_nonces:
                         description: Intermediate nonces found in the mempool between the last confirmed
-                          nonce and the highest mempool nonce.
+                          nonce (or 0, if none is confirmed) and the highest
+                          mempool nonce.
                         type: array
                         items:
                           type: integer
                       missing_nonces:
-                        description: Expected intermediate nonces between the last confirmed nonce and
-                          the highest mempool nonce that are absent from the
-                          mempool — likely stalling transactions.
+                        description: Expected intermediate nonces between the last confirmed nonce (or
+                          0, if none is confirmed) and the highest mempool nonce
+                          that are absent from the mempool — likely stalling
+                          transactions.
                         type: array
                         items:
                           type: integer
