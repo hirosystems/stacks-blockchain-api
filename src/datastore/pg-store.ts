@@ -2769,8 +2769,8 @@ export class PgStore extends BasePgStore {
           },
         };
       }
-      const mempoolResult = await sql<{ status: number }[]>`
-        SELECT status
+      const mempoolResult = await sql<{ status: number; replaced_by_tx_id: string | null }[]>`
+        SELECT status, replaced_by_tx_id
         FROM mempool_txs
         WHERE tx_id = ${txId}
         LIMIT 1
@@ -2780,6 +2780,7 @@ export class PgStore extends BasePgStore {
           found: true,
           result: {
             status: mempoolResult[0].status,
+            replaced_by_tx_id: mempoolResult[0].replaced_by_tx_id,
           },
         };
       }

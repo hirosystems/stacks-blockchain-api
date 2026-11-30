@@ -1076,6 +1076,7 @@ describe('v3 transactions', () => {
     describe('dropped mempool transactions', () => {
       const originalTx = hex(0x7001);
       const replacementTx = hex(0x7002);
+      const secondReplacementTx = hex(0x7003);
       const getTx = (txId: string, headers?: Record<string, string>) =>
         api.fastifyApp.inject({
           method: 'GET',
@@ -1113,6 +1114,31 @@ describe('v3 transactions', () => {
         const replacementBody = JSON.parse(replacement.body);
         assert.equal(replacementBody.status, 'pending');
         assert.equal(replacementBody.replaced_by_tx_id, null);
+      });
+
+      test('should refresh the ETag when a dropped transaction is replaced again', async () => {
+        await db.updateMempoolTxs({
+          mempoolTxs: [testMempoolTx({ tx_id: originalTx, nonce: 5, fee_rate: 100n })],
+        });
+        await db.updateMempoolTxs({
+          mempoolTxs: [testMempoolTx({ tx_id: replacementTx, nonce: 5, fee_rate: 200n })],
+        });
+        const first = await getTx(originalTx);
+        assert.equal(first.statusCode, 200);
+        assert.equal(JSON.parse(first.body).replaced_by_tx_id, replacementTx);
+        const firstEtag = first.headers['etag'] as string;
+        assert.ok(firstEtag);
+
+        // A second fee bump repoints the original's replacement while its status stays the same.
+        await db.updateMempoolTxs({
+          mempoolTxs: [testMempoolTx({ tx_id: secondReplacementTx, nonce: 5, fee_rate: 300n })],
+        });
+        const second = await getTx(originalTx, { 'if-none-match': firstEtag });
+        assert.equal(second.statusCode, 200);
+        assert.notEqual(second.headers['etag'], firstEtag);
+        const body = JSON.parse(second.body);
+        assert.equal(body.status, 'dropped_replace_by_fee');
+        assert.equal(body.replaced_by_tx_id, secondReplacementTx);
       });
 
       test('should report API garbage collection as a stale garbage collect', async () => {
