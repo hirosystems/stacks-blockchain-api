@@ -19,6 +19,12 @@ import { ENV } from '../../../src/env.ts';
 import assert from 'node:assert/strict';
 import { describe, test, beforeEach, afterEach } from 'node:test';
 import { STACKS_TESTNET } from '@stacks/network';
+import * as prom from 'prom-client';
+import { SocketIOChannel } from '../../../src/api/routes/ws/channels/socket-io-channel.ts';
+import { WebSocketPrometheus } from '../../../src/api/routes/ws/web-socket-prometheus.ts';
+
+// Registers global prom-client metrics, so it can only be created once per process.
+let socketIoPrometheus: WebSocketPrometheus | undefined;
 
 describe('socket-io', () => {
   let apiServer: ApiServer;
@@ -626,6 +632,104 @@ describe('socket-io', () => {
       socket.emit('unsubscribe', 'block');
       socket.close();
     }
+  });
+
+  describe('malformed client messages', () => {
+    let unhandled: unknown[];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+
+    beforeEach(() => {
+      unhandled = [];
+      process.on('unhandledRejection', onUnhandled);
+    });
+
+    afterEach(() => {
+      process.off('unhandledRejection', onUnhandled);
+    });
+
+    async function connect() {
+      const socket = io(`http://${apiServer.address}`, { reconnection: false });
+      await new Promise<void>(resolve => socket.once('connect', resolve));
+      return socket;
+    }
+
+    function emitWithAck(socket: ReturnType<typeof io>, event: string, arg: unknown) {
+      return new Promise<unknown>((resolve, reject) => {
+        (socket as any)
+          .timeout(5000)
+          .emit(event, arg, (err: Error | null, res: unknown) =>
+            err ? reject(err) : resolve(res)
+          );
+      });
+    }
+
+    // Proves the server still handles requests and no handler rejected along the way.
+    async function assertServerHealthy(socket: ReturnType<typeof io>) {
+      const error = await emitWithAck(socket, 'subscribe', 'mempool');
+      assert.equal(error, null);
+      assert.deepEqual(unhandled, []);
+    }
+
+    test('subscribe with a non-function ack does not crash', async () => {
+      const socket = await connect();
+      try {
+        // A valid topic with a non-callable ack used to throw on `callback?.(null)`.
+        (socket as any).emit('subscribe', 'block', 123);
+        (socket as any).emit('subscribe', 'block', { not: 'a function' });
+        await assertServerHealthy(socket);
+      } finally {
+        socket.close();
+      }
+    });
+
+    test('subscribe with an unstringifiable topic acks an error', async () => {
+      const socket = await connect();
+      try {
+        // `String({ toString: 1 })` throws; this used to crash topic validation.
+        const error = await emitWithAck(socket, 'subscribe', { toString: 1 });
+        assert.equal(error, 'Invalid topic: <non-string topic: object>');
+        const arrayError = await emitWithAck(socket, 'subscribe', ['block', null]);
+        assert.equal(arrayError, 'Invalid topic: <non-string topic: null>');
+        await assertServerHealthy(socket);
+      } finally {
+        socket.close();
+      }
+    });
+
+    test('subscribe with an invalid topic acks an error', async () => {
+      const socket = await connect();
+      try {
+        const error = await emitWithAck(socket, 'subscribe', 'bogus');
+        assert.equal(error, 'Invalid topic: bogus');
+        await assertServerHealthy(socket);
+      } finally {
+        socket.close();
+      }
+    });
+
+    test('unsubscribe with malformed topics does not crash', async () => {
+      // Metrics are only enabled in production, where `unsubscribe` used to call
+      // `topic.toString()` on client input. Enable them on the live channel for this test.
+      socketIoPrometheus ??= new WebSocketPrometheus('socket_io');
+      const channel = (apiServer.ws as any).channels.find(
+        (c: unknown) => c instanceof SocketIOChannel
+      );
+      channel.prometheus = socketIoPrometheus;
+
+      const socket = await connect();
+      try {
+        (socket as any).emit('unsubscribe', null, { toString: 1 }, 'bogus', 42);
+        await assertServerHealthy(socket);
+        // Invalid topics must not become metric labels (unbounded label cardinality).
+        const metric = await prom.register.getSingleMetric('socket_io_subscriptions')!.get();
+        assert.deepEqual(
+          metric.values.map(v => v.labels.topic),
+          ['mempool']
+        );
+      } finally {
+        socket.close();
+      }
+    });
   });
 
   // Per message timeout is not enabled (we don't want to require clients to explicitly reply to events)

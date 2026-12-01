@@ -70,17 +70,32 @@ export class SocketIOChannel extends WebSocketChannel {
         logger.debug(`disconnected ${socket.id}: ${reason}`, component);
         this.prometheus?.disconnect(socket);
       });
+      // Client input is untrusted: these handlers are async, so any throw becomes an unhandled
+      // rejection, which shuts down the whole process. Every failure must be caught here.
       socket.on('subscribe', async (topic, callback) => {
-        if (!this.getInvalidSubscriptionTopics(topic)) {
+        const ack = typeof callback === 'function' ? callback : undefined;
+        try {
+          const invalidTopics = this.getInvalidSubscriptionTopics(topic);
+          if (invalidTopics) {
+            ack?.(`Invalid topic: ${invalidTopics.join(', ')}`);
+            return;
+          }
           this.prometheus?.subscribe(socket, topic);
           await socket.join(topic);
-          callback?.(null);
+          ack?.(null);
+        } catch (error) {
+          logger.warn(error, `Error handling subscribe from ${socket.id}`, component);
         }
       });
       socket.on('unsubscribe', async (...topics) => {
-        for (const topic of topics) {
-          this.prometheus?.unsubscribe(socket, topic);
-          await socket.leave(topic);
+        try {
+          for (const topic of topics) {
+            if (this.getInvalidSubscriptionTopics(topic)) continue;
+            this.prometheus?.unsubscribe(socket, topic);
+            await socket.leave(topic);
+          }
+        } catch (error) {
+          logger.warn(error, `Error handling unsubscribe from ${socket.id}`, component);
         }
       });
     });
@@ -243,7 +258,8 @@ export class SocketIOChannel extends WebSocketChannel {
   private getInvalidSubscriptionTopics(subscriptions: Topic | Topic[]): undefined | string[] {
     const isSubValid = (sub: Topic): undefined | string => {
       if (typeof sub !== 'string') {
-        return String(sub);
+        // Never stringify client-provided objects: `String()` can throw (e.g. `{ toString: 1 }`).
+        return `<non-string topic: ${sub === null ? 'null' : typeof sub}>`;
       }
       if (sub.includes(':')) {
         const txOrAddr = sub.split(':')[0];
