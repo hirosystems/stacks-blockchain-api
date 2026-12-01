@@ -200,8 +200,10 @@ export async function startApiServer(opts: {
 
   await fastify.register(StacksApiRoutes);
 
-  // Setup direct proxy to core-node RPC endpoints (/v2)
+  // Setup direct proxy to core-node RPC endpoints (/v2, and the node's Nakamoto /v3 endpoints;
+  // this API's own v3 routes are all under /extended/v3)
   await fastify.register(CoreNodeRpcProxyRouter, { prefix: '/v2' });
+  await fastify.register(CoreNodeRpcProxyRouter, { prefix: '/v3' });
 
   // Middleware to annotate http responses with deprecation warnings, and to disable deprecated
   // endpoints entirely (410 Gone) once `ENABLE_DEPRECATED_ENDPOINTS` is flipped off at sunset.
