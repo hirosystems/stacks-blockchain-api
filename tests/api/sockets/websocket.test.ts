@@ -25,6 +25,7 @@ import {
   Block,
 } from '../../../client/src/types.ts';
 import WsClient from '../../../client/src/ws/index.ts';
+import { WsRpcChannel } from '../../../src/api/routes/ws/channels/ws-rpc-channel.ts';
 import { STACKS_TESTNET } from '@stacks/network';
 
 type RpcClientSocket = Parameters<RpcWebSocketClient['changeSocket']>[0];
@@ -183,6 +184,37 @@ describe('websocket notifications', () => {
       assert.equal(result.hash, '0x1234');
       assert.equal(result.burn_block_hash, '0x5454');
       assert.equal(result.txs[0], '0x4321');
+    } finally {
+      socket.terminate();
+    }
+  });
+
+  test('websocket rpc - repeated subscriptions do not leak socket listeners', async () => {
+    const socket = new WebSocket(`ws://${apiServer.address}/extended/v1/ws`);
+    try {
+      await once(socket, 'open');
+      const client = new RpcWebSocketClient();
+      client.changeSocket(socket as unknown as RpcClientSocket);
+      client.listenMessages();
+
+      const channel = (apiServer.ws as any).channels.find(
+        (c: unknown) => c instanceof WsRpcChannel
+      );
+      const [serverSocket] = [...channel.wsServer.clients] as WebSocket[];
+      const baseClose = serverSocket.listenerCount('close');
+      const basePong = serverSocket.listenerCount('pong');
+
+      const subParams: RpcBlockSubscriptionParams = { event: 'block' };
+      for (let i = 0; i < 50; i++) {
+        await client.call('subscribe', subParams);
+      }
+      // One close + pong listener for the block subscription manager, however many requests.
+      assert.equal(serverSocket.listenerCount('close'), baseClose + 1);
+      assert.equal(serverSocket.listenerCount('pong'), basePong + 1);
+
+      await client.call('unsubscribe', subParams);
+      assert.equal(serverSocket.listenerCount('close'), baseClose);
+      assert.equal(serverSocket.listenerCount('pong'), basePong);
     } finally {
       socket.terminate();
     }

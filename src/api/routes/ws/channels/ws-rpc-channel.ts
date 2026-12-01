@@ -48,12 +48,25 @@ type Subscription =
   | RpcNftAssetEventSubscriptionParams
   | RpcNftCollectionEventSubscriptionParams;
 
-class SubscriptionManager {
+interface SubscribedClient {
+  /** Topics this client is subscribed to in this manager. */
+  topics: Set<string>;
+  onClose: () => void;
+  onPong: () => void;
+}
+
+export class SubscriptionManager {
   /**
    * Key = subscription topic.
    * Value = clients interested in the subscription topic.
    */
   subscriptions: Map<string, Set<WebSocket>> = new Map();
+
+  /**
+   * Subscribed clients. Socket listeners are registered once per client (not per subscription) so
+   * repeated subscribe requests can't accumulate listeners, and are removed with its last topic.
+   */
+  clients: Map<WebSocket, SubscribedClient> = new Map();
 
   // Sockets that are responding to ping.
   liveSockets: Set<WebSocket> = new Set();
@@ -71,12 +84,18 @@ class SubscriptionManager {
     }
     clients.add(client);
     this.liveSockets.add(client);
-    client.on('close', () => {
-      this.removeSubscription(client, topicId);
-    });
-    client.on('pong', () => {
-      this.liveSockets.add(client);
-    });
+    let subscribedClient = this.clients.get(client);
+    if (!subscribedClient) {
+      subscribedClient = {
+        topics: new Set(),
+        onClose: () => this.removeClient(client),
+        onPong: () => this.liveSockets.add(client),
+      };
+      this.clients.set(client, subscribedClient);
+      client.on('close', subscribedClient.onClose);
+      client.on('pong', subscribedClient.onPong);
+    }
+    subscribedClient.topics.add(topicId);
   }
 
   removeSubscription(client: WebSocket, topicId: string) {
@@ -90,6 +109,30 @@ class SubscriptionManager {
         }
       }
     }
+    const subscribedClient = this.clients.get(client);
+    if (subscribedClient) {
+      subscribedClient.topics.delete(topicId);
+      if (subscribedClient.topics.size === 0) {
+        this.forgetClient(client, subscribedClient);
+      }
+    }
+  }
+
+  /** Removes every subscription held by a client. */
+  removeClient(client: WebSocket) {
+    const subscribedClient = this.clients.get(client);
+    if (!subscribedClient) {
+      return;
+    }
+    for (const topicId of [...subscribedClient.topics]) {
+      this.removeSubscription(client, topicId);
+    }
+  }
+
+  private forgetClient(client: WebSocket, subscribedClient: SubscribedClient) {
+    client.off('close', subscribedClient.onClose);
+    client.off('pong', subscribedClient.onPong);
+    this.clients.delete(client);
     this.liveSockets.delete(client);
   }
 
@@ -98,23 +141,22 @@ class SubscriptionManager {
       return;
     }
     this.heartbeatInterval = setInterval(() => {
-      this.subscriptions.forEach((clients, topic) => {
-        clients.forEach(ws => {
-          // Client did not respond to a previous ping, it's dead.
-          if (!this.liveSockets.has(ws)) {
-            this.removeSubscription(ws, topic);
-            return;
-          }
-          // Assume client is dead until it responds to our ping.
-          this.liveSockets.delete(ws);
-          try {
-            ws.ping();
-          } catch (error) {
-            logger.error(error, 'Error sending ping to WebSocket client');
-            this.removeSubscription(ws, topic);
-          }
-        });
-      });
+      // Ping each client once, regardless of how many topics it is subscribed to.
+      for (const ws of [...this.clients.keys()]) {
+        // Client did not respond to a previous ping, it's dead.
+        if (!this.liveSockets.has(ws)) {
+          this.removeClient(ws);
+          continue;
+        }
+        // Assume client is dead until it responds to our ping.
+        this.liveSockets.delete(ws);
+        try {
+          ws.ping();
+        } catch (error) {
+          logger.error(error, 'Error sending ping to WebSocket client');
+          this.removeClient(ws);
+        }
+      }
     }, this.heartbeatIntervalMs);
   }
 
@@ -126,6 +168,11 @@ class SubscriptionManager {
   }
 
   close() {
+    this.clients.forEach((subscribedClient, client) => {
+      client.off('close', subscribedClient.onClose);
+      client.off('pong', subscribedClient.onPong);
+    });
+    this.clients.clear();
     this.subscriptions.clear();
     this.liveSockets.clear();
     this.stopHeartbeat();
