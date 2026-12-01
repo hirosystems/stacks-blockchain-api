@@ -125,6 +125,8 @@ jobs:
         if: always()
 
   build-publish:
+    # Fork PRs can't get AWS OIDC credentials or registry secrets, so skip the job for them
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     needs: [lint, test]
     environment: Production
@@ -185,5 +187,4 @@ jobs:
           platforms: ${{ github.ref == 'refs/heads/main' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
           tags: ${{ steps.docker_meta.outputs.tags }}
           labels: ${{ steps.docker_meta.outputs.labels }}
-          # Only push on non-PR events, or PRs that aren't from forks
-          push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          push: true
