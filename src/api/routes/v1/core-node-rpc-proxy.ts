@@ -13,9 +13,11 @@ function GetStacksNodeProxyEndpoint() {
 }
 
 /**
- * Transparently proxies `/v2` requests to the Stacks node RPC. Request and response bodies are
- * streamed through unmodified. Tx multicasting and fee estimation adjustments live in the separate
- * `stacks-node-rpc-proxy` service.
+ * Transparently proxies Stacks node RPC requests under the prefix this plugin is registered with
+ * (`/v2`, and `/v3` for the node's Nakamoto endpoints such as `/v3/blocks/:block_id` and
+ * `/v3/tenures/info`). Request and response bodies are streamed through unmodified. Tx
+ * multicasting and fee estimation adjustments live in the separate `stacks-node-rpc-proxy`
+ * service.
  */
 export const CoreNodeRpcProxyRouter: FastifyPluginAsync<
   Record<never, never>,
@@ -24,11 +26,12 @@ export const CoreNodeRpcProxyRouter: FastifyPluginAsync<
 > = async fastify => {
   const stacksNodeRpcEndpoint = GetStacksNodeProxyEndpoint();
 
-  logger.info(`Proxying Stacks node RPC calls to ${stacksNodeRpcEndpoint}`);
+  logger.info(`Proxying Stacks node RPC calls under ${fastify.prefix} to ${stacksNodeRpcEndpoint}`);
 
   await fastify.register(fastifyHttpProxy, {
     upstream: `http://${stacksNodeRpcEndpoint}`,
-    rewritePrefix: '/v2',
+    // The node serves the same paths: forward them under the prefix they arrived with.
+    rewritePrefix: fastify.prefix,
     http2: false,
     globalAgent: true,
   });

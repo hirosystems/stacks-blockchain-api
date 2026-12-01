@@ -135,6 +135,37 @@ describe('v2-proxy tests', () => {
     assert.ok(node.received[0].body.equals(rawTx));
   });
 
+  test("proxies the node's /v3 RPC, binary responses included", async () => {
+    const blockId = 'ab'.repeat(32);
+    // A Nakamoto block, as the node serves it: raw bytes, which must not be re-encoded.
+    node.state.headers = { 'Content-Type': 'application/octet-stream' };
+    node.state.body = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+    const res = await supertest(api.server)
+      .get(`/v3/blocks/${blockId}`)
+      .buffer(true)
+      .parse((r, done) => {
+        const chunks: Buffer[] = [];
+        r.on('data', (c: Buffer) => chunks.push(c));
+        r.on('end', () => done(null, Buffer.concat(chunks)));
+      });
+    assert.equal(res.status, 200);
+    assert.ok((res.body as Buffer).equals(node.state.body as Buffer));
+    assert.equal(node.received.length, 1);
+    assert.equal(node.received[0].url, `/v3/blocks/${blockId}`);
+
+    node.state.headers = { 'Content-Type': 'application/json' };
+    node.state.body = JSON.stringify({ tip_height: 5 });
+    const info = await supertest(api.server).get('/v3/tenures/info');
+    assert.equal(info.status, 200);
+    assert.deepEqual(info.body, { tip_height: 5 });
+    assert.equal(node.received[1].url, '/v3/tenures/info');
+  });
+
+  test("the API's own /extended/v3 routes are not proxied", async () => {
+    await supertest(api.server).get(`/extended/v3/transactions/0x${'00'.repeat(32)}`);
+    assert.equal(node.received.length, 0);
+  });
+
   test('node error responses pass through', async () => {
     node.state.status = 400;
     node.state.body = JSON.stringify({ error: 'transaction rejected', reason: 'BadNonce' });
