@@ -524,6 +524,61 @@ describe('principals', () => {
       });
       assert.equal(refreshed.statusCode, 304);
     });
+
+    test('counts a principal first seen on a non-canonical block after a re-org', async () => {
+      // A competing block at height 2 is ingested while the seeded chain is the tip, so it and
+      // its transaction stay non-canonical and `principal_tx_counts` gets no row for the sender.
+      const forkHash = hex(0xf001);
+      await db.update(
+        new TestBlockBuilder({
+          block_height: 2,
+          block_hash: forkHash,
+          index_block_hash: forkHash,
+          parent_index_block_hash: hex(1),
+          parent_block_hash: hex(1),
+          canonical: false,
+        })
+          .addTx({
+            tx_id: hex(0xf101),
+            block_hash: forkHash,
+            index_block_hash: forkHash,
+            block_time: 2000,
+            burn_block_height: 2,
+            burn_block_time: 2000,
+            tx_index: 0,
+            fee_rate: 50n,
+            type_id: DbTxTypeId.Coinbase,
+            status: DbTxStatus.Success,
+            sender_address: emptyPrincipal,
+            canonical: false,
+          })
+          .build()
+      );
+
+      // A block extending the fork past the tip restores the fork to canonical and orphans the
+      // seeded block 2; the sender's transaction is counted for the first time here.
+      await db.update(
+        new TestBlockBuilder({
+          block_height: 3,
+          block_hash: hex(3),
+          index_block_hash: hex(3),
+          parent_index_block_hash: forkHash,
+          parent_block_hash: forkHash,
+        }).build()
+      );
+
+      const counts = await db.sql<{ principal: string; count: number }[]>`
+        SELECT principal, count FROM principal_tx_counts WHERE principal = ${emptyPrincipal}
+      `;
+      assert.equal(counts[0]?.count, 1);
+
+      const response = await api.fastifyApp.inject({
+        method: 'GET',
+        url: `/extended/v3/principals/${emptyPrincipal}/transactions`,
+      });
+      assert.equal(response.statusCode, 200);
+      assert.equal(JSON.parse(response.body).total, 1);
+    });
   });
 
   describe('/v3/principals/:principal/transactions/:tx_id/balance-changes', () => {

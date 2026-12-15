@@ -400,4 +400,61 @@ describe('smart contract logs v2', () => {
     assert.ok(!txIds.includes(ibh(0x2001)), 'should not include orphaned block 2 tx');
     assert.ok(!txIds.includes(ibh(0x3001)), 'should not include orphaned block 3 tx');
   });
+
+  test('contract_log_counts counts a contract first seen on a non-canonical block', async () => {
+    const ibh = (i: number) => `0x${i.toString().padStart(64, '0')}`;
+
+    // Block 1: canonical, no logs for the contract.
+    await db.update(
+      new TestBlockBuilder({
+        block_height: 1,
+        index_block_hash: ibh(1),
+        parent_index_block_hash: ibh(0),
+      })
+        .addTx({ tx_id: ibh(0x1001) })
+        .build()
+    );
+
+    // A competing block at height 1 is ingested while block 1 is the tip, so its log event stays
+    // non-canonical and `contract_log_counts` gets no row for the contract.
+    const forkIbh = ibh(0xf001);
+    await db.update(
+      new TestBlockBuilder({
+        block_height: 1,
+        index_block_hash: forkIbh,
+        parent_index_block_hash: ibh(0),
+        canonical: false,
+      })
+        .addTx({ tx_id: ibh(0xf101), canonical: false })
+        .addTxContractLogEvent({
+          contract_identifier: CONTRACT_ID,
+          topic: 'print',
+          canonical: false,
+        })
+        .build()
+    );
+
+    // Block 2 extending the fork restores it to canonical and orphans block 1; the contract's
+    // log is counted for the first time here.
+    await db.update(
+      new TestBlockBuilder({
+        block_height: 2,
+        index_block_hash: ibh(2),
+        parent_index_block_hash: forkIbh,
+      })
+        .addTx({ tx_id: ibh(0x2001) })
+        .build()
+    );
+
+    const countResult = await client`
+      SELECT count FROM contract_log_counts WHERE contract_identifier = ${CONTRACT_ID}
+    `;
+    assert.equal(countResult[0]?.count, 1);
+
+    const { body } = await supertest(api.server).get(
+      `/extended/v2/smart-contracts/${CONTRACT_ID}/logs`
+    );
+    assert.equal(body.total, 1);
+    assert.equal(body.results.length, 1);
+  });
 });
