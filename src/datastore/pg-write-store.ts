@@ -4630,14 +4630,16 @@ export class PgWriteStore extends PgStore {
             RETURNING principal
           ),
           count_deltas AS (
-            SELECT principal, COUNT(*) AS count
+            SELECT principal, COUNT(*)::int AS count
             FROM updates
             GROUP BY principal
           )
-          UPDATE principal_tx_counts AS pc
-          SET count = ${canonical ? sql`pc.count + cd.count` : sql`pc.count - cd.count`}
-          FROM count_deltas AS cd
-          WHERE pc.principal = cd.principal
+          -- Upsert rather than update: a principal whose only transactions were ingested in a
+          -- non-canonical block has no counts row yet when that block is restored to canonical.
+          INSERT INTO principal_tx_counts (principal, count)
+          SELECT principal, ${canonical ? sql`count` : sql`-count`}
+          FROM count_deltas
+          ON CONFLICT (principal) DO UPDATE SET count = principal_tx_counts.count + EXCLUDED.count
         `;
         await sql`
           UPDATE principal_tx_balance_changes
@@ -5244,9 +5246,12 @@ export class PgWriteStore extends PgStore {
       `;
       for (const row of contractLogResult) {
         await sql`
-          UPDATE contract_log_counts
-          SET count = count + ${canonical ? row.delta : -row.delta}
-          WHERE contract_identifier = ${row.contract_identifier}
+          -- Upsert rather than update: a contract whose only logs were ingested in a
+          -- non-canonical block has no counts row yet when that block is restored to canonical.
+          INSERT INTO contract_log_counts (contract_identifier, count)
+          VALUES (${row.contract_identifier}, ${canonical ? row.delta : -row.delta})
+          ON CONFLICT (contract_identifier)
+          DO UPDATE SET count = contract_log_counts.count + EXCLUDED.count
         `;
       }
       const totalCount = contractLogResult.reduce((sum, r) => sum + r.delta, 0);
